@@ -14,6 +14,34 @@ namespace vob::misco
 	class async_value
 	{
 	public:
+		class awaiter
+		{
+		public:
+			explicit awaiter(async_value& a_asyncValue) noexcept
+				: m_asyncValue{ a_asyncValue }
+			{
+			}
+
+			bool await_ready() const noexcept
+			{
+				return m_asyncValue.has_value();
+			}
+
+			template <typename TPromise>
+			void await_suspend(std::coroutine_handle<TPromise> a_handle)
+			{
+				m_asyncValue.m_waiters.push_back(waiter{ a_handle, a_handle.promise().queue });
+			}
+
+			TValue const& await_resume() const
+			{
+				return m_asyncValue.value();
+			}
+
+		private:
+			async_value& m_asyncValue;
+		};
+
 		async_value() = default;
 		async_value(async_value const&) = delete;
 		async_value& operator=(async_value const&) = delete;
@@ -38,28 +66,8 @@ namespace vob::misco
 			return *m_value;
 		}
 
-		auto operator co_await() noexcept
+		awaiter operator co_await() noexcept
 		{
-			struct awaiter
-			{
-				async_value& self;
-
-				bool await_ready() const noexcept
-				{
-					return self.has_value();
-				}
-
-				template <typename TPromise>
-				void await_suspend(std::coroutine_handle<TPromise> a_handle)
-				{
-					self.m_waiters.push_back(waiter{ a_handle, a_handle.promise().queue });
-				}
-
-				TValue const& await_resume() const
-				{
-					return self.value();
-				}
-			};
 			return awaiter{ *this };
 		}
 

@@ -13,6 +13,26 @@ namespace vob::misco
 {
 	namespace detail
 	{
+		struct task_final_awaiter
+		{
+			bool await_ready() const noexcept
+			{
+				return false;
+			}
+
+			template <typename TPromise>
+			void await_suspend(std::coroutine_handle<TPromise> a_handle) const
+			{
+				auto const& promise = a_handle.promise();
+				if (promise.continuation)
+				{
+					promise.queue->push(promise.continuation);
+				}
+			}
+
+			void await_resume() const noexcept {}
+		};
+
 		struct task_promise_base
 		{
 			std::coroutine_handle<> continuation;
@@ -23,28 +43,9 @@ namespace vob::misco
 				return {};
 			}
 
-			auto final_suspend() const noexcept
+			task_final_awaiter final_suspend() const noexcept
 			{
-				struct final_awaiter
-				{
-					bool await_ready() const noexcept
-					{
-						return false;
-					}
-
-					template <typename TPromise>
-					void await_suspend(std::coroutine_handle<TPromise> a_handle) const
-					{
-						auto const& promise = a_handle.promise();
-						if (promise.continuation)
-						{
-							promise.queue->push(promise.continuation);
-						}
-					}
-
-					void await_resume() const noexcept {}
-				};
-				return final_awaiter{};
+				return {};
 			}
 
 			void unhandled_exception() const noexcept
@@ -81,6 +82,40 @@ namespace vob::misco
 			{
 				return task{ std::coroutine_handle<promise_type>::from_promise(*this) };
 			}
+		};
+
+		class awaiter
+		{
+		public:
+			explicit awaiter(std::coroutine_handle<promise_type> a_child) noexcept
+				: m_child{ a_child }
+			{
+			}
+
+			bool await_ready() const noexcept
+			{
+				return false;
+			}
+
+			template <typename TPromise>
+			std::coroutine_handle<> await_suspend(std::coroutine_handle<TPromise> a_parent) noexcept
+			{
+				auto& childPromise = m_child.promise();
+				childPromise.continuation = a_parent;
+				childPromise.queue = a_parent.promise().queue;
+				return m_child;
+			}
+
+			TValue await_resume()
+			{
+				if constexpr (!std::is_void_v<TValue>)
+				{
+					return std::move(*m_child.promise().value);
+				}
+			}
+
+		private:
+			std::coroutine_handle<promise_type> m_child;
 		};
 
 		task(task&& a_other) noexcept
@@ -123,34 +158,8 @@ namespace vob::misco
 			return *m_handle.promise().value;
 		}
 
-		auto operator co_await() && noexcept
+		awaiter operator co_await() && noexcept
 		{
-			struct awaiter
-			{
-				std::coroutine_handle<promise_type> child;
-
-				bool await_ready() const noexcept
-				{
-					return false;
-				}
-
-				template <typename TPromise>
-				std::coroutine_handle<> await_suspend(std::coroutine_handle<TPromise> a_parent) noexcept
-				{
-					auto& childPromise = child.promise();
-					childPromise.continuation = a_parent;
-					childPromise.queue = a_parent.promise().queue;
-					return child;
-				}
-
-				TValue await_resume()
-				{
-					if constexpr (!std::is_void_v<TValue>)
-					{
-						return std::move(*child.promise().value);
-					}
-				}
-			};
 			return awaiter{ m_handle };
 		}
 

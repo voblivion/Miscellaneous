@@ -18,47 +18,6 @@ namespace vob::misco
 	{
 		using stored_value = std::conditional_t<std::is_void_v<TValue>, std::monostate, TValue>;
 
-	public:
-		explicit shared_task(task<TValue> a_task)
-			: m_state{ std::make_shared<shared_state>(std::move(a_task)) }
-		{
-		}
-
-		auto operator co_await() const noexcept
-		{
-			struct awaiter
-			{
-				std::shared_ptr<shared_state> sharedState;
-
-				bool await_ready() const noexcept
-				{
-					return sharedState->m_result.has_value();
-				}
-
-				template <typename TPromise>
-				void await_suspend(std::coroutine_handle<TPromise> a_handle)
-				{
-					if (!sharedState->m_runner.has_value())
-					{
-						sharedState->m_runner.emplace(run(*sharedState));
-						sharedState->m_runner->start(*a_handle.promise().queue);
-					}
-
-					sharedState->m_result.operator co_await().await_suspend(a_handle);
-				}
-
-				decltype(auto) await_resume() const
-				{
-					if constexpr (!std::is_void_v<TValue>)
-					{
-						return sharedState->m_result.value();
-					}
-				}
-			};
-			return awaiter{ m_state };
-		}
-
-	private:
 		struct shared_state
 		{
 			explicit shared_state(task<TValue> a_task)
@@ -71,6 +30,55 @@ namespace vob::misco
 			std::optional<task<>> m_runner;
 		};
 
+	public:
+		class awaiter
+		{
+		public:
+			explicit awaiter(std::shared_ptr<shared_state> a_sharedState) noexcept
+				: m_sharedState{ std::move(a_sharedState) }
+			{
+			}
+
+			bool await_ready() const noexcept
+			{
+				return m_sharedState->m_result.has_value();
+			}
+
+			template <typename TPromise>
+			void await_suspend(std::coroutine_handle<TPromise> a_handle)
+			{
+				if (!m_sharedState->m_runner.has_value())
+				{
+					m_sharedState->m_runner.emplace(run(*m_sharedState));
+					m_sharedState->m_runner->start(*a_handle.promise().queue);
+				}
+
+				m_sharedState->m_result.operator co_await().await_suspend(a_handle);
+			}
+
+			decltype(auto) await_resume() const
+			{
+				if constexpr (!std::is_void_v<TValue>)
+				{
+					return m_sharedState->m_result.value();
+				}
+			}
+
+		private:
+			std::shared_ptr<shared_state> m_sharedState;
+		};
+
+		explicit shared_task(task<TValue> a_task)
+			: m_state{ std::make_shared<shared_state>(std::move(a_task)) }
+		{
+		}
+
+		awaiter operator co_await() const noexcept
+		{
+			return awaiter{ m_state };
+		}
+
+	private:
 		static task<> run(shared_state& a_sharedState)
 		{
 			if constexpr (std::is_void_v<TValue>)
